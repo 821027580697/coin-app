@@ -1,0 +1,39 @@
+# Web Framework
+fastapi==0.115.6
+uvicorn[standard]==0.34.0
+python-multipart==0.0.19
+
+# Database
+sqlalchemy[asyncio]==2.0.36
+asyncpg==0.30.0
+alembic==1.14.0
+redis[hiredis]==5.2.1
+
+# Authentication
+python-jose[cryptography]==3.3.0
+passlib[bcrypt]==1.7.4
+pyotp==2.9.0
+qrcode[pil]==8.0
+
+# Encryption
+cryptography==44.0.0
+
+# Upbit API
+pyupbit==0.2.33
+websockets==14.1
+httpx==0.28.1
+
+# AI / Data Analysis
+numpy==2.2.1
+pandas==2.2.3
+scikit-learn==1.6.0
+ta==0.11.0
+
+# Notifications
+python-telegram-bot==21.9
+
+# Utilities
+pydantic[email]==2.10.3
+pydantic-settings==2.7.0
+python-dotenv==1.0.1
+apscheduler==3.10.4
