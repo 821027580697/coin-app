@@ -4,6 +4,10 @@ import { useEffect, useState } from "react";
 import AuthGuard from "@/components/AuthGuard";
 import { portfolioApi, orderApi } from "@/lib/api";
 import { usePortfolioStore } from "@/lib/store";
+import { useUserNotifications } from "@/hooks/useWebSocket";
+import { LoadingSpinner, ErrorState, EmptyState } from "@/components/LoadingSpinner";
+import { RealtimeIndicator } from "@/components/RealtimeIndicator";
+import { RefreshCw } from "lucide-react";
 import {
   PieChart, Pie, Cell, ResponsiveContainer, Tooltip,
   BarChart, Bar, XAxis, YAxis, CartesianGrid,
@@ -16,12 +20,34 @@ function PortfolioContent() {
   const { summary, setSummary } = usePortfolioStore();
   const [trades, setTrades] = useState<Trade[]>([]);
   const [snapshots, setSnapshots] = useState<any[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(false);
 
+  // Auto-refresh on trade execution
+  const { events, isConnected } = useUserNotifications();
   useEffect(() => {
-    portfolioApi.summary().then((r) => setSummary(r.data)).catch(() => {});
-    portfolioApi.snapshots(30).then((r) => setSnapshots(r.data.reverse())).catch(() => {});
-    orderApi.trades({ limit: 20 }).then((r) => setTrades(r.data)).catch(() => {});
-  }, [setSummary]);
+    const latest = events[0];
+    if (latest?.type === "trade_executed") {
+      loadData();
+    }
+  }, [events]);
+
+  const loadData = () => {
+    setLoading(true);
+    setError(false);
+    Promise.all([
+      portfolioApi.summary().then((r) => setSummary(r.data)),
+      portfolioApi.snapshots(30).then((r) => setSnapshots(r.data.reverse())),
+      orderApi.trades({ limit: 30 }).then((r) => setTrades(r.data)),
+    ])
+      .catch(() => setError(true))
+      .finally(() => setLoading(false));
+  };
+
+  useEffect(() => { loadData(); }, []);
+
+  if (loading) return <LoadingSpinner size="lg" />;
+  if (error) return <ErrorState message="포트폴리오 데이터를 불러올 수 없습니다" onRetry={loadData} />;
 
   const formatKRW = (n: number) =>
     new Intl.NumberFormat("ko-KR", { style: "currency", currency: "KRW", maximumFractionDigits: 0 }).format(n);
@@ -37,12 +63,25 @@ function PortfolioContent() {
     pnl: s.daily_profit_loss,
   }));
 
+  // Calculate additional stats
+  const totalTrades = trades.length;
+  const profitTrades = trades.filter((t) => (t.profit_loss ?? 0) > 0).length;
+  const winRate = totalTrades > 0 ? ((profitTrades / totalTrades) * 100).toFixed(1) : "0.0";
+
   return (
     <div className="space-y-6">
-      <h2 className="text-2xl font-bold">포트폴리오</h2>
+      <div className="flex items-center justify-between">
+        <h2 className="text-2xl font-bold">포트폴리오</h2>
+        <div className="flex items-center gap-3">
+          <RealtimeIndicator connected={isConnected} />
+          <button onClick={loadData} className="btn-secondary p-2" title="새로고침">
+            <RefreshCw size={16} />
+          </button>
+        </div>
+      </div>
 
       {/* Summary cards */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+      <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
         <div className="card">
           <p className="text-sm text-gray-400">총 자산</p>
           <p className="text-3xl font-bold mt-1">{formatKRW(summary?.total_asset_value || 0)}</p>
@@ -60,6 +99,11 @@ function PortfolioContent() {
         <div className="card">
           <p className="text-sm text-gray-400">보유 KRW</p>
           <p className="text-3xl font-bold mt-1">{formatKRW(summary?.total_krw || 0)}</p>
+        </div>
+        <div className="card">
+          <p className="text-sm text-gray-400">승률 (최근 거래)</p>
+          <p className="text-3xl font-bold mt-1">{winRate}%</p>
+          <p className="text-sm text-gray-500">{profitTrades}/{totalTrades}건</p>
         </div>
       </div>
 
@@ -79,7 +123,7 @@ function PortfolioContent() {
               </PieChart>
             </ResponsiveContainer>
           ) : (
-            <p className="text-gray-500 text-center py-12">보유 자산 데이터가 없습니다</p>
+            <EmptyState title="보유 자산 데이터가 없습니다" />
           )}
         </div>
 
@@ -93,11 +137,27 @@ function PortfolioContent() {
                 <XAxis dataKey="date" stroke="#6b7280" fontSize={12} />
                 <YAxis stroke="#6b7280" fontSize={12} />
                 <Tooltip contentStyle={{ backgroundColor: "#1f2937", border: "1px solid #374151", borderRadius: "8px" }} />
-                <Bar dataKey="pnl" fill="#3b82f6" />
+                <Bar
+                  dataKey="pnl"
+                  fill="#3b82f6"
+                  shape={(props: any) => {
+                    const { x, y, width, height, value } = props;
+                    return (
+                      <rect
+                        x={x}
+                        y={y}
+                        width={width}
+                        height={height}
+                        fill={value >= 0 ? "#ef4444" : "#3b82f6"}
+                        rx={2}
+                      />
+                    );
+                  }}
+                />
               </BarChart>
             </ResponsiveContainer>
           ) : (
-            <p className="text-gray-500 text-center py-12">손익 데이터가 없습니다</p>
+            <EmptyState title="손익 데이터가 없습니다" />
           )}
         </div>
       </div>
@@ -106,7 +166,7 @@ function PortfolioContent() {
       <div className="card">
         <h3 className="text-lg font-semibold mb-4">최근 거래</h3>
         {trades.length === 0 ? (
-          <p className="text-gray-500 text-sm">거래 기록이 없습니다.</p>
+          <EmptyState title="거래 기록이 없습니다" description="전략 실행 후 거래 기록이 생성됩니다" />
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
@@ -123,7 +183,7 @@ function PortfolioContent() {
               </thead>
               <tbody>
                 {trades.map((t: Trade) => (
-                  <tr key={t.id} className="border-b border-gray-800/50">
+                  <tr key={t.id} className="border-b border-gray-800/50 hover:bg-gray-800/30 transition-colors">
                     <td className="py-2 text-gray-400">
                       {new Date(t.executed_at).toLocaleString("ko-KR")}
                     </td>

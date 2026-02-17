@@ -4,6 +4,9 @@ import { useEffect, useState } from "react";
 import AuthGuard from "@/components/AuthGuard";
 import { alertApi } from "@/lib/api";
 import { useAlertStore } from "@/lib/store";
+import { useUserNotifications } from "@/hooks/useWebSocket";
+import { LoadingSpinner, EmptyState } from "@/components/LoadingSpinner";
+import { RealtimeIndicator } from "@/components/RealtimeIndicator";
 import toast from "react-hot-toast";
 import {
   Bell, BellOff, CheckCheck, Trash2, Plus,
@@ -30,16 +33,28 @@ function CreateAlertModal({ open, onClose, onCreated }: { open: boolean; onClose
     market: "KRW-BTC",
     target_price: 0,
   });
+  const [submitting, setSubmitting] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (form.target_price <= 0) {
+      toast.error("목표 가격을 입력하세요");
+      return;
+    }
+    setSubmitting(true);
     try {
-      await alertApi.create(form);
+      const payload = {
+        ...form,
+        title: form.title || `${form.market} ${form.alert_type === "price_above" ? "상승" : "하락"} ${form.target_price.toLocaleString()}원`,
+      };
+      await alertApi.create(payload);
       toast.success("알림이 생성되었습니다");
       onCreated();
       onClose();
     } catch (err: any) {
       toast.error(err.response?.data?.detail || "알림 생성 실패");
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -76,7 +91,9 @@ function CreateAlertModal({ open, onClose, onCreated }: { open: boolean; onClose
           </div>
           <div className="flex gap-3 justify-end">
             <button type="button" onClick={onClose} className="btn-secondary">취소</button>
-            <button type="submit" className="btn-primary">생성</button>
+            <button type="submit" className="btn-primary" disabled={submitting}>
+              {submitting ? "생성 중..." : "생성"}
+            </button>
           </div>
         </form>
       </div>
@@ -87,9 +104,22 @@ function CreateAlertModal({ open, onClose, onCreated }: { open: boolean; onClose
 function AlertsContent() {
   const { alerts, setAlerts, unreadCount } = useAlertStore();
   const [showCreate, setShowCreate] = useState(false);
+  const [loading, setLoading] = useState(true);
+
+  // Auto-refresh on new notification events
+  const { events, isConnected } = useUserNotifications();
+  useEffect(() => {
+    const latest = events[0];
+    if (latest && latest.type !== "heartbeat") {
+      load();
+    }
+  }, [events]);
 
   const load = () => {
-    alertApi.list({ limit: 100 }).then((r) => setAlerts(r.data)).catch(() => {});
+    alertApi.list({ limit: 100 })
+      .then((r) => setAlerts(r.data))
+      .catch(() => {})
+      .finally(() => setLoading(false));
   };
 
   useEffect(() => { load(); }, []);
@@ -105,6 +135,8 @@ function AlertsContent() {
     load();
   };
 
+  if (loading) return <LoadingSpinner size="lg" />;
+
   return (
     <div className="space-y-6">
       <div className="flex items-center justify-between">
@@ -113,6 +145,7 @@ function AlertsContent() {
           {unreadCount > 0 && (
             <span className="bg-red-500 text-white text-xs px-2 py-0.5 rounded-full">{unreadCount}</span>
           )}
+          <RealtimeIndicator connected={isConnected} />
         </div>
         <div className="flex gap-2">
           {unreadCount > 0 && (
@@ -130,8 +163,11 @@ function AlertsContent() {
 
       {alerts.length === 0 ? (
         <div className="card text-center py-12">
-          <BellOff size={48} className="mx-auto text-gray-600 mb-4" />
-          <p className="text-gray-400">알림이 없습니다.</p>
+          <EmptyState
+            icon={<BellOff size={48} />}
+            title="알림이 없습니다"
+            description="가격 알림을 생성하여 시장 변동을 추적하세요"
+          />
         </div>
       ) : (
         <div className="space-y-2">
@@ -140,7 +176,7 @@ function AlertsContent() {
             return (
               <div
                 key={a.id}
-                className={`card flex items-start gap-4 ${!a.is_read ? "border-primary-500/30" : ""}`}
+                className={`card flex items-start gap-4 transition-colors ${!a.is_read ? "border-primary-500/30" : ""}`}
               >
                 <div className={`p-2 rounded-lg ${!a.is_read ? "bg-primary-500/20" : "bg-gray-800"}`}>
                   <Icon size={18} className={!a.is_read ? "text-primary-400" : "text-gray-500"} />
@@ -157,7 +193,7 @@ function AlertsContent() {
                     {a.target_price && ` | ${a.target_price.toLocaleString()}원`}
                   </p>
                 </div>
-                <button onClick={() => handleDelete(a.id)} className="text-gray-600 hover:text-red-400">
+                <button onClick={() => handleDelete(a.id)} className="text-gray-600 hover:text-red-400 transition-colors">
                   <Trash2 size={16} />
                 </button>
               </div>

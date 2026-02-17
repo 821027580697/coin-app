@@ -3,21 +3,26 @@
 import { useEffect, useRef, useState } from "react";
 import AuthGuard from "@/components/AuthGuard";
 import { marketApi } from "@/lib/api";
-import type { MarketInfo, Ticker } from "@/types";
+import { useTickerStream } from "@/hooks/useWebSocket";
+import { RealtimeIndicator } from "@/components/RealtimeIndicator";
+import { LoadingSpinner, EmptyState } from "@/components/LoadingSpinner";
+import type { MarketInfo } from "@/types";
 
 function TradingChart({ market }: { market: string }) {
   const chartRef = useRef<HTMLDivElement>(null);
   const [candles, setCandles] = useState<any[]>([]);
   const [interval, setInterval] = useState("minutes/1");
+  const [loading, setLoading] = useState(true);
 
   useEffect(() => {
+    setLoading(true);
     marketApi
       .candles(market, interval, 200)
       .then((r) => setCandles(r.data.reverse()))
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => setLoading(false));
   }, [market, interval]);
 
-  // Simple canvas-based candlestick chart
   useEffect(() => {
     if (!chartRef.current || candles.length === 0) return;
     const canvas = document.createElement("canvas");
@@ -66,6 +71,21 @@ function TradingChart({ market }: { market: string }) {
       ctx.fillText(price.toLocaleString(), w - padding.right + 5, y + 4);
     }
 
+    // Volume bars (bottom 15% of chart)
+    const volumes = candles.map((c) => c.candle_acc_trade_volume || 0);
+    const maxVol = Math.max(...volumes) || 1;
+    const volH = chartH * 0.15;
+
+    candles.forEach((c, i) => {
+      const x = padding.left + i * (candleW + 1);
+      const isUp = c.trade_price >= c.opening_price;
+      const vol = c.candle_acc_trade_volume || 0;
+      const barH = (vol / maxVol) * volH;
+
+      ctx.fillStyle = isUp ? "rgba(239, 68, 68, 0.3)" : "rgba(59, 130, 246, 0.3)";
+      ctx.fillRect(x, h - padding.bottom - barH, candleW, barH);
+    });
+
     // Candles
     candles.forEach((c, i) => {
       const x = padding.left + i * (candleW + 1);
@@ -88,13 +108,53 @@ function TradingChart({ market }: { market: string }) {
       ctx.fillStyle = color;
       ctx.fillRect(x, bodyTop, candleW, bodyH);
     });
+
+    // Moving averages (MA7, MA25)
+    const drawMA = (period: number, color: string) => {
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      let started = false;
+      for (let i = period - 1; i < candles.length; i++) {
+        let sum = 0;
+        for (let j = i - period + 1; j <= i; j++) sum += candles[j].trade_price;
+        const ma = sum / period;
+        const x = padding.left + i * (candleW + 1) + candleW / 2;
+        const y = toY(ma);
+        if (!started) { ctx.moveTo(x, y); started = true; }
+        else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+    };
+    drawMA(7, "#f59e0b");
+    drawMA(25, "#8b5cf6");
+
+    // Latest price line
+    const lastPrice = candles[candles.length - 1].trade_price;
+    const lastY = toY(lastPrice);
+    ctx.setLineDash([4, 4]);
+    ctx.strokeStyle = "#6b7280";
+    ctx.beginPath();
+    ctx.moveTo(padding.left, lastY);
+    ctx.lineTo(w - padding.right, lastY);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Latest price label
+    ctx.fillStyle = candles[candles.length - 1].trade_price >= candles[candles.length - 1].opening_price ? "#ef4444" : "#3b82f6";
+    ctx.fillRect(w - padding.right, lastY - 8, padding.right, 16);
+    ctx.fillStyle = "#fff";
+    ctx.font = "10px monospace";
+    ctx.textAlign = "left";
+    ctx.fillText(lastPrice.toLocaleString(), w - padding.right + 3, lastY + 3);
   }, [candles]);
 
   return (
     <div>
-      <div className="flex gap-2 mb-4">
+      <div className="flex gap-2 mb-4 flex-wrap">
         {[
           { label: "1분", value: "minutes/1" },
+          { label: "3분", value: "minutes/3" },
           { label: "5분", value: "minutes/5" },
           { label: "15분", value: "minutes/15" },
           { label: "1시간", value: "minutes/60" },
@@ -105,7 +165,7 @@ function TradingChart({ market }: { market: string }) {
           <button
             key={item.value}
             onClick={() => setInterval(item.value)}
-            className={`px-3 py-1 rounded text-sm ${
+            className={`px-3 py-1 rounded text-sm transition-colors ${
               interval === item.value
                 ? "bg-primary-600 text-white"
                 : "bg-gray-800 text-gray-400 hover:bg-gray-700"
@@ -115,7 +175,58 @@ function TradingChart({ market }: { market: string }) {
           </button>
         ))}
       </div>
-      <div ref={chartRef} className="rounded-lg overflow-hidden" />
+      {loading ? (
+        <LoadingSpinner />
+      ) : (
+        <div ref={chartRef} className="rounded-lg overflow-hidden" />
+      )}
+      <div className="flex items-center gap-4 mt-2 text-xs text-gray-500">
+        <span className="flex items-center gap-1"><span className="w-3 h-0.5 bg-yellow-500 inline-block" /> MA7</span>
+        <span className="flex items-center gap-1"><span className="w-3 h-0.5 bg-purple-500 inline-block" /> MA25</span>
+        <span className="flex items-center gap-1"><span className="w-2 h-2 bg-red-500 inline-block rounded-sm" /> 양봉</span>
+        <span className="flex items-center gap-1"><span className="w-2 h-2 bg-blue-500 inline-block rounded-sm" /> 음봉</span>
+      </div>
+    </div>
+  );
+}
+
+function LiveTickerBar({ market }: { market: string }) {
+  const { ticker, isConnected } = useTickerStream(market);
+
+  if (!ticker) return null;
+
+  const changeRate = (ticker.signed_change_rate ?? 0) * 100;
+  const isUp = changeRate >= 0;
+
+  return (
+    <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
+      <div className="card">
+        <div className="flex items-center gap-2 mb-1">
+          <p className="text-xs text-gray-500">현재가</p>
+          <RealtimeIndicator connected={isConnected} />
+        </div>
+        <p className={`text-xl font-bold ${isUp ? "text-up" : "text-down"}`}>
+          {ticker.trade_price?.toLocaleString()}원
+        </p>
+      </div>
+      <div className="card">
+        <p className="text-xs text-gray-500">변동률</p>
+        <p className={`text-xl font-bold ${isUp ? "text-up" : "text-down"}`}>
+          {isUp ? "+" : ""}{changeRate.toFixed(2)}%
+        </p>
+      </div>
+      <div className="card">
+        <p className="text-xs text-gray-500">고가</p>
+        <p className="text-xl font-bold">{ticker.high_price?.toLocaleString()}</p>
+      </div>
+      <div className="card">
+        <p className="text-xs text-gray-500">저가</p>
+        <p className="text-xl font-bold">{ticker.low_price?.toLocaleString()}</p>
+      </div>
+      <div className="card">
+        <p className="text-xs text-gray-500">거래량(24h)</p>
+        <p className="text-xl font-bold">{ticker.acc_trade_volume_24h?.toFixed(2)}</p>
+      </div>
     </div>
   );
 }
@@ -123,7 +234,6 @@ function TradingChart({ market }: { market: string }) {
 function ChartsContent() {
   const [markets, setMarkets] = useState<MarketInfo[]>([]);
   const [selectedMarket, setSelectedMarket] = useState("KRW-BTC");
-  const [ticker, setTicker] = useState<any>(null);
   const [orderbook, setOrderbook] = useState<any>(null);
 
   useEffect(() => {
@@ -131,12 +241,11 @@ function ChartsContent() {
   }, []);
 
   useEffect(() => {
-    const fetchTicker = () => {
-      marketApi.tickers(selectedMarket).then((r) => setTicker(r.data?.[0])).catch(() => {});
+    const fetchData = () => {
       marketApi.orderbook(selectedMarket).then((r) => setOrderbook(r.data?.[0])).catch(() => {});
     };
-    fetchTicker();
-    const timer = window.setInterval(fetchTicker, 5000);
+    fetchData();
+    const timer = window.setInterval(fetchData, 3000);
     return () => clearInterval(timer);
   }, [selectedMarket]);
 
@@ -157,35 +266,8 @@ function ChartsContent() {
         </select>
       </div>
 
-      {/* Ticker info */}
-      {ticker && (
-        <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
-          <div className="card">
-            <p className="text-xs text-gray-500">현재가</p>
-            <p className={`text-xl font-bold ${ticker.signed_change_rate >= 0 ? "text-up" : "text-down"}`}>
-              {ticker.trade_price?.toLocaleString()}원
-            </p>
-          </div>
-          <div className="card">
-            <p className="text-xs text-gray-500">변동률</p>
-            <p className={`text-xl font-bold ${ticker.signed_change_rate >= 0 ? "text-up" : "text-down"}`}>
-              {(ticker.signed_change_rate * 100).toFixed(2)}%
-            </p>
-          </div>
-          <div className="card">
-            <p className="text-xs text-gray-500">고가</p>
-            <p className="text-xl font-bold">{ticker.high_price?.toLocaleString()}</p>
-          </div>
-          <div className="card">
-            <p className="text-xs text-gray-500">저가</p>
-            <p className="text-xl font-bold">{ticker.low_price?.toLocaleString()}</p>
-          </div>
-          <div className="card">
-            <p className="text-xs text-gray-500">거래량(24h)</p>
-            <p className="text-xl font-bold">{ticker.acc_trade_volume_24h?.toFixed(2)}</p>
-          </div>
-        </div>
-      )}
+      {/* Live ticker via WebSocket */}
+      <LiveTickerBar market={selectedMarket} />
 
       <div className="grid grid-cols-1 lg:grid-cols-4 gap-6">
         {/* Chart */}
@@ -201,22 +283,52 @@ function ChartsContent() {
               {orderbook.orderbook_units
                 .slice(0, 10)
                 .reverse()
-                .map((u: any, i: number) => (
-                  <div key={`ask-${i}`} className="flex justify-between text-down">
-                    <span>{u.ask_price?.toLocaleString()}</span>
-                    <span>{u.ask_size?.toFixed(4)}</span>
-                  </div>
-                ))}
+                .map((u: any, i: number) => {
+                  const maxSize = Math.max(
+                    ...orderbook.orderbook_units.map((x: any) => Math.max(x.ask_size, x.bid_size))
+                  );
+                  const askPct = (u.ask_size / maxSize) * 100;
+                  return (
+                    <div key={`ask-${i}`} className="flex justify-between text-down relative">
+                      <div
+                        className="absolute inset-0 bg-blue-500/10 rounded-sm"
+                        style={{ width: `${askPct}%`, right: 0, left: "auto" }}
+                      />
+                      <span className="relative z-10">{u.ask_price?.toLocaleString()}</span>
+                      <span className="relative z-10">{u.ask_size?.toFixed(4)}</span>
+                    </div>
+                  );
+                })}
               <div className="border-t border-gray-700 my-1" />
-              {orderbook.orderbook_units.slice(0, 10).map((u: any, i: number) => (
-                <div key={`bid-${i}`} className="flex justify-between text-up">
-                  <span>{u.bid_price?.toLocaleString()}</span>
-                  <span>{u.bid_size?.toFixed(4)}</span>
+              {orderbook.orderbook_units.slice(0, 10).map((u: any, i: number) => {
+                const maxSize = Math.max(
+                  ...orderbook.orderbook_units.map((x: any) => Math.max(x.ask_size, x.bid_size))
+                );
+                const bidPct = (u.bid_size / maxSize) * 100;
+                return (
+                  <div key={`bid-${i}`} className="flex justify-between text-up relative">
+                    <div
+                      className="absolute inset-0 bg-red-500/10 rounded-sm"
+                      style={{ width: `${bidPct}%` }}
+                    />
+                    <span className="relative z-10">{u.bid_price?.toLocaleString()}</span>
+                    <span className="relative z-10">{u.bid_size?.toFixed(4)}</span>
+                  </div>
+                );
+              })}
+              <div className="border-t border-gray-700 mt-2 pt-2 text-gray-500">
+                <div className="flex justify-between">
+                  <span>총 매수</span>
+                  <span>{orderbook.total_bid_size?.toFixed(4)}</span>
                 </div>
-              ))}
+                <div className="flex justify-between">
+                  <span>총 매도</span>
+                  <span>{orderbook.total_ask_size?.toFixed(4)}</span>
+                </div>
+              </div>
             </div>
           ) : (
-            <p className="text-gray-500">호가 데이터 로딩 중...</p>
+            <LoadingSpinner size="sm" />
           )}
         </div>
       </div>
